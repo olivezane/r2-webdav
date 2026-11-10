@@ -64,7 +64,14 @@ function fakeBucket(seed: Record<string, Obj> = {}) {
 		list(opts: { prefix?: string; cursor?: string } = {}) {
 			let objects = [...store.entries()]
 				.filter(([k]) => k.startsWith(opts.prefix ?? ''))
-				.map(([k, o]) => ({ key: k, size: o.body.length, customMetadata: o.customMetadata }));
+				.map(([k, o]) => ({
+					key: k,
+					size: o.body.length,
+					etag: 'e',
+					uploaded: new Date(0),
+					customMetadata: o.customMetadata,
+					httpMetadata: o.httpMetadata,
+				}));
 			return Promise.resolve({ objects, truncated: false });
 		},
 	} as unknown as R2Bucket & { store: Map<string, Obj>; del: (k: string) => boolean };
@@ -337,4 +344,85 @@ test('RFC 4918 §9.10.2: 刷新锁不回 Lock-Token,并回报 Timeout', async ()
 	assert.equal(refreshed.status, 200);
 	assert.equal(refreshed.headers.get('Lock-Token'), null);
 	assert.ok((await refreshed.text()).includes('<lockdiscovery>'));
+});
+
+test('漏洞7: 未设置 USERNAME/PASSWORD 时返回 503,不再接受固定口令', async () => {
+	let bucket = fakeBucket({
+		'': COLLECTION,
+		'secret.txt': { body: new TextEncoder().encode('s'), customMetadata: {} },
+	});
+	let fixed = 'Basic ' + Buffer.from('undefined:undefined').toString('base64');
+	let res = await worker.fetch(
+		new Request(`${BASE}/secret.txt`, { headers: { Authorization: fixed } }),
+		{ bucket } as unknown as Env,
+		{} as any,
+	);
+	assert.equal(res.status, 503);
+	let anon = await worker.fetch(new Request(`${BASE}/secret.txt`), { bucket } as unknown as Env, {} as any);
+	assert.equal(anon.status, 503);
+});
+
+test('漏洞8: 桶元数据里的 resourcetype/死属性名不再注入 PROPFIND', async () => {
+	let forged =
+		'</resourcetype></prop></propstat></response><response><href>/forged</href><propstat><prop><getcontentlength>1</getcontentlength></prop></propstat></response><response><propstat><prop><resourcetype>';
+	let bucket = fakeBucket({
+		'': COLLECTION,
+		'x.txt': { body: new Uint8Array([1]), customMetadata: { resourcetype: forged } },
+		'y.txt': {
+			body: new Uint8Array([1]),
+			customMetadata: {
+				'dead_property:d': JSON.stringify({ namespaceURI: '', localName: forged, prefix: 'p', valueXml: '' }),
+			},
+		},
+	});
+	for (let path of ['/x.txt', '/y.txt']) {
+		let res = await call(bucket, path, { method: 'PROPFIND', headers: { Depth: '0' } });
+		let body = await res.text();
+		assert.equal(res.status, 207);
+		assert.equal((body.match(/<response>/g) ?? []).length, 1);
+		assert.ok(!body.includes('/forged'));
+	}
+});
+
+test('漏洞9: MOVE 到源的祖先返回 409 且不删除源树', async () => {
+	let bucket = fakeBucket({
+		'': COLLECTION,
+		a: COLLECTION,
+		'a/b.txt': { body: new TextEncoder().encode('x'), customMetadata: {} },
+	});
+	let res = await call(bucket, '/a/b.txt', {
+		method: 'MOVE',
+		headers: { Destination: `${BASE}/a`, Overwrite: 'T' },
+	});
+	assert.equal(res.status, 409);
+	assert.deepEqual([...bucket.store.keys()].sort(), ['', 'a', 'a/b.txt']);
+});
+
+test('漏洞10: 非 Latin-1 口令不再让请求 500', async () => {
+	let bucket = fakeBucket({ '': COLLECTION });
+	let auth = 'Basic ' + Buffer.from('u:密码').toString('base64');
+	let res = await worker.fetch(
+		new Request(`${BASE}/`, { method: 'PROPFIND', headers: { Authorization: auth, Depth: '0' } }),
+		{ USERNAME: 'u', PASSWORD: '密码', bucket } as unknown as Env,
+		{} as any,
+	);
+	assert.equal(res.status, 207);
+});
+
+test('漏洞11: DELETE 根目录不再清空整个桶', async () => {
+	let bucket = fakeBucket({
+		'': COLLECTION,
+		'a.txt': { body: new TextEncoder().encode('a'), customMetadata: {} },
+	});
+	let res = await call(bucket, '/', { method: 'DELETE' });
+	assert.equal(res.status, 403);
+	assert.deepEqual([...bucket.store.keys()].sort(), ['', 'a.txt']);
+});
+
+test('漏洞12: Depth: infinity 超限返回 507 而不是无限展开', async () => {
+	let seed: Record<string, { body: Uint8Array; customMetadata: Record<string, string> }> = { '': COLLECTION };
+	for (let i = 0; i < 5001; i++) seed[`f${i}`] = { body: new Uint8Array(), customMetadata: {} };
+	let bucket = fakeBucket(seed);
+	let res = await call(bucket, '/', { method: 'PROPFIND', headers: { Depth: 'infinity' } });
+	assert.equal(res.status, 507);
 });

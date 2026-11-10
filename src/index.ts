@@ -108,6 +108,8 @@ const INTERNAL_DELETE_FORWARD_HEADERS = ['If', 'Lock-Token'] as const;
 const RAW_XML_DAV_PROPERTIES = new Set(['resourcetype', 'supportedlock', 'lockdiscovery']);
 const DAV_NAMESPACE = 'DAV:';
 const DEAD_PROPERTY_PREFIX = 'dead_property:';
+// 单次 PROPFIND 最多展开的成员数,防止大桶把响应体撑爆
+const MAX_PROPFIND_RESPONSES = 5000;
 const LOCK_RECORDS_METADATA_KEY = 'lock_records';
 
 function escapeXml(value: string): string {
@@ -298,6 +300,12 @@ function parseDeadProperty(value: string): DeadProperty | null {
 			// != null 同时接受 null 与缺失(null 表示无前缀),兼容历史写入的数据
 			(property.prefix != null && typeof property.prefix !== 'string')
 		) {
+			return null;
+		}
+		if (!isValidXmlTagName(property.localName)) {
+			return null;
+		}
+		if (property.prefix != null && !isValidXmlTagName(property.prefix)) {
 			return null;
 		}
 		return {
@@ -616,7 +624,7 @@ function isProtectedProperty(propName: string | DeadProperty): boolean {
 }
 
 function isValidXmlTagName(propName: string): boolean {
-	return /^[A-Za-z_][A-Za-z0-9._:-]*$/.test(propName);
+	return /^[A-Za-z_][A-Za-z0-9._-]*$/.test(propName);
 }
 
 function parseTimeout(timeoutHeader: string | null): { timeout: string; expiresAt: number } {
@@ -791,12 +799,11 @@ function hasAlwaysFalseIfCondition(request: Request): boolean {
 }
 
 function timingSafeEqual(left: Uint8Array, right: Uint8Array): boolean {
-	if (left.byteLength !== right.byteLength) {
-		return false;
-	}
-	let mismatch = 0;
-	for (let index = 0; index < left.byteLength; index++) {
-		mismatch |= left[index] ^ right[index];
+	// 不因长度不同提前返回,避免泄露期望口令的长度
+	let length = Math.max(left.byteLength, right.byteLength);
+	let mismatch = left.byteLength ^ right.byteLength;
+	for (let index = 0; index < length; index++) {
+		mismatch |= (left[index] ?? 0) ^ (right[index] ?? 0);
 	}
 	return mismatch === 0;
 }
@@ -837,7 +844,7 @@ function fromR2Object(object: R2Object | null | undefined): DavProperties {
 		getcontenttype: object.httpMetadata?.contentType,
 		getetag: formatEtag(object.etag),
 		getlastmodified: object.uploaded.toUTCString(),
-		resourcetype: object.customMetadata?.resourcetype ?? '',
+		resourcetype: object.customMetadata?.resourcetype === '<collection />' ? '<collection />' : '',
 		supportedlock: getSupportedLock(),
 		lockdiscovery:
 			lockDetails.length === 0
@@ -1136,27 +1143,13 @@ async function handle_put(request: Request, bucket: R2Bucket): Promise<Response>
 
 async function handle_delete(request: Request, bucket: R2Bucket): Promise<Response> {
 	let resource_path = make_resource_path(request);
+	// 根目录删除会清空整个桶,WebDAV 侧不再暴露;需要清空请用 R2 控制台
+	if (resource_path === '') {
+		return new Response('Forbidden: deleting the bucket root over WebDAV is disabled', { status: 403 });
+	}
 	let lockResponse = await assertRecursiveDeletePermission(request, bucket, resource_path);
 	if (lockResponse !== null) {
 		return lockResponse;
-	}
-
-	if (resource_path === '') {
-		let r2_objects,
-			cursor: string | undefined = undefined;
-		do {
-			r2_objects = await bucket.list({ cursor: cursor });
-			let keys = r2_objects.objects.map((object) => object.key);
-			if (keys.length > 0) {
-				await bucket.delete(keys);
-			}
-
-			if (r2_objects.truncated) {
-				cursor = r2_objects.cursor;
-			}
-		} while (r2_objects.truncated);
-
-		return new Response(null, { status: 204 });
 	}
 
 	let resource = await bucket.head(resource_path);
@@ -1293,6 +1286,7 @@ async function handle_propfind(request: Request, bucket: R2Bucket): Promise<Resp
 
 	if (is_collection) {
 		let depth = request.headers.get('Depth') ?? 'infinity';
+		let count = 0;
 		switch (depth) {
 			case '0':
 				break;
@@ -1300,6 +1294,9 @@ async function handle_propfind(request: Request, bucket: R2Bucket): Promise<Resp
 				{
 					let prefix = resource_path === '' ? resource_path : resource_path + '/';
 					for await (let object of listAll(bucket, prefix)) {
+						if (++count > MAX_PROPFIND_RESPONSES) {
+							return new Response('Insufficient Storage', { status: 507 });
+						}
 						page += generate_propfind_response(object, propfindRequest);
 					}
 				}
@@ -1308,6 +1305,9 @@ async function handle_propfind(request: Request, bucket: R2Bucket): Promise<Resp
 				{
 					let prefix = resource_path === '' ? resource_path : resource_path + '/';
 					for await (let object of listAll(bucket, prefix, true)) {
+						if (++count > MAX_PROPFIND_RESPONSES) {
+							return new Response('Insufficient Storage', { status: 507 });
+						}
 						page += generate_propfind_response(object, propfindRequest);
 					}
 				}
@@ -1468,6 +1468,10 @@ async function handle_copy(request: Request, bucket: R2Bucket): Promise<Response
 	if (isSameOrDescendantPath(resource_path, destination)) {
 		return new Response('Bad Request', { status: 400 });
 	}
+	// 目标是源的祖先时,先删目标会连源一起删掉
+	if (isSameOrDescendantPath(destination, resource_path)) {
+		return new Response('Conflict', { status: 409 });
+	}
 	let lockResponse = await assertLockPermission(request, bucket, destination);
 	if (lockResponse !== null) {
 		return lockResponse;
@@ -1578,6 +1582,10 @@ async function handle_move(request: Request, bucket: R2Bucket): Promise<Response
 	}
 	if (isSameOrDescendantPath(resource_path, destination)) {
 		return new Response('Bad Request', { status: 400 });
+	}
+	// 目标是源的祖先时,先删目标会连源一起删掉
+	if (isSameOrDescendantPath(destination, resource_path)) {
+		return new Response('Conflict', { status: 409 });
 	}
 	let sourceLockResponse = await assertLockPermission(request, bucket, resource_path);
 	if (sourceLockResponse !== null) {
@@ -1907,8 +1915,13 @@ async function dispatch_handler(request: Request, bucket: R2Bucket): Promise<Res
 function is_authorized(authorization_header: string, username: string, password: string): boolean {
 	const encoder = new TextEncoder();
 
+	// btoa 只接受 Latin-1;先按 UTF-8 取字节,非 Latin-1 口令才不会每次请求都抛错
+	let binary = '';
+	for (let byte of encoder.encode(`${username}:${password}`)) {
+		binary += String.fromCharCode(byte);
+	}
 	const header = encoder.encode(authorization_header);
-	const expected = encoder.encode(`Basic ${btoa(`${username}:${password}`)}`);
+	const expected = encoder.encode(`Basic ${btoa(binary)}`);
 
 	return timingSafeEqual(header, expected);
 }
@@ -1916,6 +1929,11 @@ function is_authorized(authorization_header: string, username: string, password:
 export default {
 	async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
 		const { bucket } = env;
+
+		// 未配置口令时固定口令 undefined:undefined 会变成有效凭据,必须先拒绝
+		if (!env.USERNAME || !env.PASSWORD) {
+			return new Response('Server misconfigured: USERNAME and PASSWORD secrets are required', { status: 503 });
+		}
 
 		if (
 			request.method !== 'OPTIONS' &&
@@ -1974,6 +1992,9 @@ export default {
 		);
 		response.headers.set('Access-Control-Allow-Credentials', 'false');
 		response.headers.set('Access-Control-Max-Age', '86400');
+		// 同源存回的 HTML 不应能在本域执行脚本
+		response.headers.set('X-Content-Type-Options', 'nosniff');
+		response.headers.set('Content-Security-Policy', "sandbox; default-src 'none'");
 
 		return response;
 	},
