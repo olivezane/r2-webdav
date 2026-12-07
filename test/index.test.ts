@@ -169,7 +169,8 @@ test('漏洞4: Timeout: Infinite 被钳到 24 小时且不再自动 depth:infini
 	let body =
 		'<?xml version="1.0"?><D:lockinfo xmlns:D="DAV:"><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype><D:owner>me</D:owner></D:lockinfo>';
 	let res = await call(bucket, '/sub/', { method: 'LOCK', headers: { Timeout: 'Infinite' }, body });
-	assert.equal(res.status, 201);
+	// sub/ 已存在,不是新建,所以是 200 不是 201(RFC 4918 §7.3 只给未映射 URL 留 201)
+	assert.equal(res.status, 200);
 	let xml = await res.text();
 	assert.ok(xml.includes('<timeout>Second-86400</timeout>'), `实际: ${xml}`);
 	assert.ok(!xml.includes('Infinite'), '不得再出现 Infinite');
@@ -181,7 +182,7 @@ test('漏洞4: Timeout: Infinite 被钳到 24 小时且不再自动 depth:infini
 		headers: { Timeout: 'Second-60' },
 		body: body.replaceAll('D:', 'Z:').replace('xmlns:D=', 'xmlns:Z='),
 	});
-	assert.equal(prefixed.status, 201);
+	assert.equal(prefixed.status, 200);
 });
 
 test('漏洞6: 元数据超限返回 507 且不写坏对象', async () => {
@@ -211,7 +212,7 @@ test('漏洞4b: 锁数量上限 20', async () => {
 		'<?xml version="1.0"?><lockinfo xmlns="DAV:"><lockscope><shared/></lockscope><locktype><write/></locktype></lockinfo>';
 	for (let i = 0; i < 25; i++) {
 		let res = await call(bucket, '/a.txt', { method: 'LOCK', headers: { Timeout: 'Second-60' }, body });
-		assert.ok(res.status === 201 || res.status === 207, `第 ${i} 次 LOCK 返回 ${res.status}`);
+		assert.equal(res.status, 200, `第 ${i} 次 LOCK 返回 ${res.status}`);
 	}
 	let records = JSON.parse((bucket as any).store.get('a.txt').customMetadata['lock_records']);
 	assert.ok(records.length <= 20, `锁记录应被裁剪,实际 ${records.length}`);
@@ -334,16 +335,27 @@ test('RFC 4918 §9.10.2: 刷新锁不回 Lock-Token,并回报 Timeout', async ()
 	let bucket = fakeBucket({ '': COLLECTION, 'a.txt': { body: new Uint8Array(), customMetadata: {} } });
 	let body =
 		'<?xml version="1.0"?><D:lockinfo xmlns:D="DAV:"><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockinfo>';
-	let created = await call(bucket, '/a.txt', { method: 'LOCK', body });
-	assert.equal(created.status, 201);
-	let token = created.headers.get('Lock-Token');
-	assert.equal(created.headers.get('Timeout'), 'Second-3600');
+	// a.txt 已存在,加锁成功是 200;201 留给 LOCK 顺手建出来的资源
+	let locked = await call(bucket, '/a.txt', { method: 'LOCK', body });
+	assert.equal(locked.status, 200);
+	let token = locked.headers.get('Lock-Token');
+	assert.equal(locked.headers.get('Timeout'), 'Second-3600');
 	assert.ok(token);
 
 	let refreshed = await call(bucket, '/a.txt', { method: 'LOCK', headers: { If: `(${token})` } });
 	assert.equal(refreshed.status, 200);
 	assert.equal(refreshed.headers.get('Lock-Token'), null);
 	assert.ok((await refreshed.text()).includes('<lockdiscovery>'));
+});
+
+test('RFC 4918 §7.3: LOCK 未映射的 URL 会建出空资源,回 201', async () => {
+	let bucket = fakeBucket({ '': COLLECTION });
+	let body =
+		'<?xml version="1.0"?><D:lockinfo xmlns:D="DAV:"><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockinfo>';
+	let res = await call(bucket, '/fresh.txt', { method: 'LOCK', body });
+	assert.equal(res.status, 201);
+	assert.ok((bucket as any).store.has('fresh.txt'), '未映射的 URL 应被建成空资源');
+	assert.ok(res.headers.get('Lock-Token'));
 });
 
 test('漏洞7: 未设置 USERNAME/PASSWORD 时返回 503,不再接受固定口令', async () => {
