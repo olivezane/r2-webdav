@@ -4,6 +4,16 @@ name = "r2-webdav"
 
 compatibility_flags = ["nodejs_compat"]
 
+[build]
+command = "npm run build"
+watch_dir = "web"
+
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+run_worker_first = true
+html_handling = "none"
+
 # Bind an R2 Bucket. Use R2 to store arbitrarily large blobs of data, such as files.
 # Docs: https://developers.cloudflare.com/r2/api/workers/workers-api-usage/
 [[r2_buckets]]

@@ -3,6 +3,7 @@
 	"version": "0.0.0",
 	"private": true,
 	"scripts": {
+		"build": "node web/build.mjs",
 		"deploy": "wrangler deploy",
 		"dev": "wrangler dev",
 		"start": "wrangler dev",
@@ -12,12 +13,16 @@
 	},
 	"devDependencies": {
 		"@cloudflare/workers-types": "*",
+		"@types/node": "^24.19.5",
+		"esbuild": "^0.28.2",
 		"prettier": "^3.1.1",
 		"typescript": "^5.0.4",
 		"wrangler": "^4.149.0"
 	},
 	"type": "module",
 	"dependencies": {
-		"@xmldom/xmldom": "^0.8.15"
+		"@xmldom/xmldom": "^0.8.15",
+		"lucide": "^1.91.0",
+		"three": "^0.187.0"
 	}
 }

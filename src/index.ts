@@ -13,6 +13,7 @@ import { DOMParser } from '@xmldom/xmldom';
 export interface Env {
 	// Example binding to R2. Learn more at https://developers.cloudflare.com/workers/runtime-apis/r2/
 	bucket: R2Bucket;
+	ASSETS?: Fetcher;
 
 	// Variables defined in the "Environment Variables" section of the Wrangler CLI or dashboard
 	USERNAME: string;
@@ -1179,12 +1180,14 @@ async function handle_put(request: Request, bucket: R2Bucket): Promise<Response>
 		return new Response('Conflict', { status: 409 });
 	}
 
-	let body = await request.arrayBuffer();
-	await bucket.put(resource_path, body, {
+	// Stream known-length uploads directly into R2. Chunked requests need a known size.
+	let body = request.headers.has('Content-Length') ? request.body : await request.arrayBuffer();
+	let stored = await bucket.put(resource_path, body, {
 		onlyIf: request.headers,
 		httpMetadata: request.headers,
 		customMetadata: getPreservedCustomMetadata(existing?.customMetadata),
 	});
+	if (stored === null) return new Response('Precondition Failed', { status: 412 });
 	return existing === null ? new Response('', { status: 201 }) : new Response(null, { status: 204 });
 }
 
@@ -1978,9 +1981,35 @@ function is_authorized(authorization_header: string, username: string, password:
 	return timingSafeEqual(header, expected);
 }
 
+// Only the root has a UI representation. No object key is reserved for static assets.
+const uiFiles = new Set(['app.js', 'scene.js', 'style.css', 'night.webp', 'planet.webp', 'logo.svg']);
+
+async function serveUI(request: Request, assets: Fetcher): Promise<Response | null> {
+	const url = new URL(request.url);
+	if (request.method !== 'GET' || url.pathname !== '/') return null;
+	const file = url.searchParams.get('ui');
+	if (file === null ? !request.headers.get('Accept')?.includes('text/html') : !uiFiles.has(file)) return null;
+
+	const asset = await assets.fetch(new URL('/' + (file ?? 'index.html'), url));
+	const response = new Response(asset.body, asset);
+	response.headers.set('X-Content-Type-Options', 'nosniff');
+	response.headers.set('Referrer-Policy', 'no-referrer');
+	response.headers.set('Cache-Control', 'no-cache');
+	response.headers.set('Vary', 'Accept');
+	response.headers.set(
+		'Content-Security-Policy',
+		"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+	);
+	return response;
+}
+
 export default {
 	async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
 		const { bucket } = env;
+		if (env.ASSETS) {
+			const ui = await serveUI(request, env.ASSETS);
+			if (ui) return ui;
+		}
 
 		// 未配置口令时固定口令 undefined:undefined 会变成有效凭据,必须先拒绝
 		if (!env.USERNAME || !env.PASSWORD) {
@@ -1993,9 +2022,12 @@ export default {
 		) {
 			return new Response('Unauthorized', {
 				status: 401,
-				headers: {
-					'WWW-Authenticate': 'Basic realm="webdav"',
-				},
+				// Avoid a second, browser-native sign-in prompt for the web form.
+				headers: request.headers.has('X-WebDAV-UI')
+					? {}
+					: {
+							'WWW-Authenticate': 'Basic realm="webdav"',
+						},
 			});
 		}
 

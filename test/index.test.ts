@@ -53,7 +53,8 @@ function fakeBucket(seed: Record<string, Obj> = {}) {
 				writeHttpMetadata() {},
 			};
 		},
-		async put(key: string, value: Uint8Array | ReadableStream, opts?: any) {
+		async put(this: R2Bucket, key: string, value: Uint8Array | ReadableStream, opts?: any) {
+			if (opts?.onlyIf?.get('If-None-Match') === '*' && store.has(key)) return null;
 			let body = value instanceof Uint8Array ? value : new Uint8Array();
 			store.set(key, { body, httpMetadata: opts?.httpMetadata, customMetadata: opts?.customMetadata ?? {} });
 			return this.head(key);
@@ -437,4 +438,38 @@ test('漏洞12: Depth: infinity 超限返回 507 而不是无限展开', async (
 	let bucket = fakeBucket(seed);
 	let res = await call(bucket, '/', { method: 'PROPFIND', headers: { Depth: 'infinity' } });
 	assert.equal(res.status, 507);
+});
+
+test('网页只占用根路径的 HTML 请求和明确指定的静态资源', async () => {
+	const bucket = fakeBucket({ 'app.js': { body: new TextEncoder().encode('private'), customMetadata: {} } });
+	const env = { ...ENV, bucket, ASSETS: { fetch: async (url: URL) => new Response(url.pathname) } } as unknown as Env;
+	const get = (path: string, headers: Record<string, string> = {}) =>
+		worker.fetch(new Request(BASE + path, { headers }), env, {} as any);
+	const page = await get('/', { Accept: 'text/html' });
+	assert.equal(await page.text(), '/index.html');
+	assert.match(page.headers.get('Content-Security-Policy')!, /frame-ancestors 'none'/);
+	assert.equal(await (await get('/?ui=app.js')).text(), '/app.js');
+	for (const path of ['/', '/?ui=secret', '/app.js', '/file?ui=app.js']) {
+		const result = await get(path);
+		assert.equal(result.status, 401);
+		assert.match(result.headers.get('WWW-Authenticate')!, /Basic/);
+	}
+	assert.equal((await get('/', { 'X-WebDAV-UI': '1' })).headers.get('WWW-Authenticate'), null);
+	const file = await get('/app.js', { Authorization: AUTH, Accept: 'text/html' });
+	assert.equal(await file.text(), 'private');
+	assert.match(file.headers.get('Content-Security-Policy')!, /sandbox/);
+	const listing = await worker.fetch(
+		new Request(BASE + '/', { method: 'PROPFIND', headers: { Authorization: AUTH, Depth: '1', Accept: 'text/html' } }),
+		env,
+		{} as any,
+	);
+	assert.equal(listing.status, 207);
+	assert.match(await listing.text(), /<href>\/app.js<\/href>/);
+});
+
+test('条件上传失败返回 412，不能误报为写入成功', async () => {
+	const bucket = fakeBucket({ file: { body: new Uint8Array([7]), customMetadata: {} } });
+	const res = await call(bucket, '/file', { method: 'PUT', headers: { 'If-None-Match': '*' }, body: 'test' });
+	assert.equal(res.status, 412);
+	assert.deepEqual(bucket.store.get('file')?.body, new Uint8Array([7]));
 });

@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="zh-CN">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width,initial-scale=1" />
+		<title>R2 WebDAV · 云盘</title>
+		<link rel="icon" href="/?ui=logo.svg" />
+		<meta name="color-scheme" content="dark" />
+		<link rel="stylesheet" href="/?ui=style.css" />
+
+		<script type="module" src="/?ui=app.js"></script>
+	</head>
+	<body>
+		<header>
+			<div class="brand"><img src="/?ui=logo.svg" alt="" width="42" height="38" />R2 WebDAV</div>
+			<nav aria-label="服务">
+				<button id="guide"><i data-icon="BookOpen"></i>连接指南</button>
+				<span class="line"></span>
+				<a
+					href="https://github.com/olivezane/r2-webdav"
+					aria-label="GitHub 项目"
+					title="GitHub"
+					target="_blank"
+					rel="noopener noreferrer"
+				>
+					<svg width="23" height="23" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+						<path
+							d="M12 .5a12 12 0 0 0-3.79 23.39c.6.11.82-.26.82-.58v-2.24c-3.34.72-4.04-1.42-4.04-1.42-.55-1.39-1.34-1.76-1.34-1.76-1.09-.74.08-.73.08-.73 1.2.09 1.84 1.24 1.84 1.24 1.07 1.84 2.81 1.31 3.5 1 .11-.78.42-1.31.76-1.61-2.66-.3-5.46-1.33-5.46-5.93 0-1.31.47-2.38 1.24-3.22-.13-.3-.54-1.52.11-3.18 0 0 1.01-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.29-1.55 3.3-1.23 3.3-1.23.65 1.66.24 2.88.12 3.18.77.84 1.23 1.91 1.23 3.22 0 4.61-2.81 5.62-5.48 5.92.43.37.81 1.1.81 2.23v3.3c0 .32.22.7.83.58A12 12 0 0 0 12 .5Z"
+						/></svg
+				></a>
+			</nav>
+		</header>
+		<main>
+			<section id="tools" hidden aria-label="文件导航">
+				<div class="path">
+					<nav id="crumbs" aria-label="目录路径"></nav>
+					<button id="refresh" aria-label="刷新目录" title="刷新"><i data-icon="RefreshCw"></i></button>
+				</div>
+				<search class="field">
+					<i data-icon="Search"></i
+					><input type="search" id="filter" aria-label="搜索当前目录" placeholder="搜索当前目录" />
+				</search>
+				<button id="view" hidden></button
+				><button id="logout" aria-label="退出登录" title="退出登录"><i data-icon="LogOut"></i></button>
+			</section>
+			<div id="art">
+				<img id="poster" src="/?ui=planet.webp" alt="" fetchpriority="high" />
+				<canvas tabindex="0" aria-label="行星视图，方向键旋转，加减键缩放，Home 键复位"></canvas>
+				<div id="labels" role="group" aria-label="文件卫星"></div>
+				<div id="pager" hidden>
+					<button id="prev" aria-label="上一组"><i data-icon="ChevronLeft"></i></button><span id="page"></span
+					><button id="next" aria-label="下一组"><i data-icon="ChevronRight"></i></button>
+				</div>
+			</div>
+			<section id="welcome" aria-labelledby="title">
+				<h1 id="title">星轨云盘</h1>
+				<form id="login" method="post" action="/" aria-labelledby="title">
+					<div class="dock">
+						<label class="field"
+							><i data-icon="User"></i
+							><input
+								id="username"
+								name="username"
+								required
+								autocomplete="username"
+								placeholder="WebDAV 用户名"
+								aria-label="WebDAV 用户名"
+								autocapitalize="none"
+								spellcheck="false"
+						/></label>
+						<div class="field">
+							<i data-icon="LockKeyhole"></i
+							><input
+								type="password"
+								id="password"
+								name="password"
+								required
+								autocomplete="current-password"
+								placeholder="密码"
+								aria-label="密码"
+							/><button type="button" id="reveal" aria-label="显示密码" aria-pressed="false">
+								<i data-icon="Eye"></i>
+							</button>
+						</div>
+						<button class="primary" id="connect" type="submit" disabled>
+							<span>进入云盘</span><i data-icon="ArrowUpRight"></i>
+						</button>
+					</div>
+					<noscript>请启用 JavaScript 后登录。</noscript>
+					<p role="alert" id="loginError"></p>
+					<div class="privacy"><i data-icon="ShieldCheck"></i>登录凭据仅保存在当前页面</div>
+				</form>
+			</section>
+			<section id="drive" hidden aria-label="我的文件">
+				<h1 id="filesTitle" tabindex="-1"></h1>
+				<p id="empty"></p>
+				<p role="status" id="status"></p>
+				<div class="dock" id="actions">
+					<button id="create"><i data-icon="FolderPlus"></i>新建文件夹</button>
+					<button id="upload" class="primary"><i data-icon="Upload"></i>上传文件</button>
+					<input type="file" id="picker" multiple hidden />
+				</div>
+				<div class="dock" id="selection" hidden></div>
+				<div id="list" hidden>
+					<ul id="entries" aria-label="文件列表"></ul>
+					<button hidden id="more">显示更多</button>
+				</div>
+			</section>
+		</main>
+		<footer>
+			<div>
+				<svg width="27" height="18" viewBox="0 0 54 36" aria-hidden="true" fill="currentColor">
+					<path
+						d="M34 29H1a9 9 0 0 1 9-10 6 6 0 0 1 7-8 14 14 0 0 1 26 5l-2 6-25 1 19 1q3 0-1 5Zm3 0q0-4 4-5l9-1-8-1 2-6q10 2 10 13Z"
+					/></svg
+				>Powered by Cloudflare R2
+			</div>
+			<div id="gestures" hidden><i data-icon="Rotate3D"></i><span>拖动旋转 · 滚轮缩放</span></div>
+			<div id="playback" hidden>
+				<button id="reset" aria-label="复位视角" title="复位视角"><i data-icon="Scan"></i></button
+				><button id="motion"></button>
+			</div>
+		</footer>
+		<dialog id="help" aria-labelledby="helpTitle">
+			<h1 id="helpTitle">连接指南</h1>
+			<p>在网页上使用管理员提供的用户名和密码登录。刷新页面后需要重新登录。</p>
+			<p>拖动空白区域旋转，滚轮缩放。聚焦画布后也可用方向键、加减键和 Home 键。登录前点击小卫星可更换行星颜色。</p>
+			<p>
+				点击卫星选择文件，双击直接打开。把文件卫星拖到文件夹上可移动文件。点击中央行星返回上级，在根目录则打开上传窗口。
+			</p>
+			<p>在其他 WebDAV 客户端中，选择 WebDAV，填入下方服务器地址和相同的账号密码。</p>
+			<label for="endpoint">服务器地址</label>
+			<div class="field"><input id="endpoint" readonly /><button id="copy">复制</button></div>
+			<form method="dialog"><button class="primary">知道了</button></form>
+		</dialog>
+		<dialog id="move" aria-labelledby="moveTitle">
+			<form method="dialog">
+				<h1 id="moveTitle">移动文件</h1>
+				<p id="source"></p>
+				<label for="destination">移至</label>
+				<select id="destination" name="destination" autofocus></select>
+				<div class="buttons">
+					<button value="cancel">取消</button><button class="primary" value="move">确认移动</button>
+				</div>
+			</form>
+		</dialog>
+		<dialog id="action" aria-labelledby="actionTitle">
+			<form method="dialog">
+				<h1 id="actionTitle"></h1>
+				<p id="warning"></p>
+				<div class="field">
+					<input name="filename" id="filename" aria-label="名称" required maxlength="255" autocomplete="off" />
+				</div>
+				<div class="buttons">
+					<button type="button" id="cancel">取消</button><button id="confirm" class="primary" value="ok">确定</button>
+				</div>
+			</form>
+		</dialog>
+	</body>
+</html>
